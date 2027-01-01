@@ -1,7 +1,7 @@
 ﻿<script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ChevronLeft, ChevronRight, Copy, Loader2, Search } from 'lucide-vue-next'
+import { ChevronLeft, ChevronRight, Copy, Loader2, Search } from '@lucide/vue'
 import {
   fetchTags,
   searchImages,

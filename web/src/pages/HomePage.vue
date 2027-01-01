@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Check, Clipboard, Container, Link2, Rocket, Sparkles } from 'lucide-vue-next'
+import { Check, Clipboard, Container, Link2, Rocket, Sparkles } from '@lucide/vue'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
 import PageHero from '@/components/PageHero.vue'

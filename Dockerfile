@@ -6,7 +6,7 @@ RUN npm ci
 COPY web/ .
 RUN npm run build
 
-FROM golang:1.26-alpine AS builder
+FROM golang:1.27-alpine AS builder
 
 ARG TARGETARCH
 ARG VERSION=dev
@@ -18,7 +18,7 @@ RUN apk add --no-cache upx && go mod download
 COPY src/ .
 COPY --from=frontend /src/dist ./dist
 
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -ldflags="-s -w -X main.Version=${VERSION}" -trimpath -o hubproxy . && upx -9 hubproxy
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -ldflags="-s -w -X main.Version=${VERSION}" -trimpath -o hubproxy . && upx hubproxy
 
 FROM alpine
 

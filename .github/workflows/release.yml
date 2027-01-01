@@ -86,8 +86,8 @@ jobs:
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w -X main.Version=${VERSION}" -o ../build/hubproxy/hubproxy-linux-arm64 .
           
           # 压缩二进制文件
-          upx -9 ../build/hubproxy/hubproxy-linux-amd64
-          upx -9 ../build/hubproxy/hubproxy-linux-arm64
+          upx ../build/hubproxy/hubproxy-linux-amd64
+          upx ../build/hubproxy/hubproxy-linux-arm64
           
       - name: 准备压缩包文件
         run: |
