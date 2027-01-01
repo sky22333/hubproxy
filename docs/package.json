@@ -7,13 +7,14 @@
     "node": ">=24"
   },
   "scripts": {
-    "dev": "astro dev",
-    "build": "astro build",
-    "preview": "astro preview"
+    "dev": "vitepress dev",
+    "build": "vitepress build",
+    "preview": "vitepress preview"
   },
   "dependencies": {
-    "@astrojs/starlight": "^0.43.4",
-    "astro": "^7.0.7",
-    "sharp": "^0.35.6"
+    "vitepress": "2.0.0-alpha.21"
+  },
+  "devDependencies": {
+    "vitepress-plugin-llms": "^1.16.0"
   }
 }
