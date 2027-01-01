@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -103,10 +104,6 @@ func generateContentFingerprint(images []string, platform string) string {
 
 // getUserID 获取用户标识
 func getUserID(c *gin.Context) string {
-	if sessionID, err := c.Cookie("session_id"); err == nil && sessionID != "" {
-		return "session:" + sessionID
-	}
-
 	ip := c.ClientIP()
 	userAgent := c.GetHeader("User-Agent")
 	if userAgent == "" {
@@ -232,38 +229,16 @@ var singleDownloadTokens = newTokenStore[SingleDownloadRequest]()
 
 // ImageStreamer 镜像流式下载器
 type ImageStreamer struct {
-	concurrency   int
 	remoteOptions []remote.Option
 }
 
-// ImageStreamerConfig 下载器配置
-type ImageStreamerConfig struct {
-	Concurrency int
-}
-
 // NewImageStreamer 创建镜像下载器
-func NewImageStreamer(cfg *ImageStreamerConfig) *ImageStreamer {
-	if cfg == nil {
-		cfg = &ImageStreamerConfig{}
-	}
-
-	concurrency := cfg.Concurrency
-	if concurrency <= 0 {
-		appCfg := config.GetConfig()
-		concurrency = appCfg.Download.MaxImages
-		if concurrency <= 0 {
-			concurrency = 10
-		}
-	}
-
-	remoteOptions := []remote.Option{
-		remote.WithAuth(authn.Anonymous),
-		remote.WithTransport(utils.GetGlobalHTTPClient().Transport),
-	}
-
+func NewImageStreamer() *ImageStreamer {
 	return &ImageStreamer{
-		concurrency:   concurrency,
-		remoteOptions: remoteOptions,
+		remoteOptions: []remote.Option{
+			remote.WithAuth(authn.Anonymous),
+			remote.WithTransport(utils.GetGlobalHTTPClient().Transport),
+		},
 	}
 }
 
@@ -274,33 +249,30 @@ type StreamOptions struct {
 	UseCompressedLayers bool
 }
 
-// StreamImageToWriter 流式下载镜像到Writer
-func (is *ImageStreamer) StreamImageToWriter(ctx context.Context, imageRef string, writer io.Writer, options *StreamOptions) error {
-	if options == nil {
-		options = &StreamOptions{UseCompressedLayers: true}
-	}
+// tarGzipStream 管理 tar(→gzip)→writer 输出链：先建 gzip 再建 tar，Close 时先关 tar 再关 gzip。
+type tarGzipStream struct {
+	tarWriter *tar.Writer
+	gzWriter  *gzip.Writer
+}
 
-	ref, err := name.ParseReference(imageRef)
-	if err != nil {
-		return fmt.Errorf("解析镜像引用失败: %w", err)
+func newTarGzipStream(w io.Writer, compress bool) *tarGzipStream {
+	s := &tarGzipStream{}
+	out := w
+	if compress {
+		s.gzWriter = gzip.NewWriter(w)
+		out = s.gzWriter
 	}
+	s.tarWriter = tar.NewWriter(out)
+	return s
+}
 
-	log.Printf("开始下载镜像: %s", ref.String())
-
-	contextOptions := append(is.remoteOptions, remote.WithContext(ctx))
-
-	desc, err := is.getImageDescriptor(ref, contextOptions)
-	if err != nil {
-		return fmt.Errorf("获取镜像描述失败: %w", err)
+func (s *tarGzipStream) Close() error {
+	tarErr := s.tarWriter.Close()
+	var gzErr error
+	if s.gzWriter != nil {
+		gzErr = s.gzWriter.Close()
 	}
-	switch desc.MediaType {
-	case types.OCIImageIndex, types.DockerManifestList:
-		return is.streamMultiArchImage(ctx, desc, writer, options, imageRef)
-	case types.OCIManifestSchema1, types.DockerManifestSchema2:
-		return is.streamSingleImage(ctx, desc, writer, options, imageRef)
-	default:
-		return is.streamSingleImage(ctx, desc, writer, options, imageRef)
-	}
+	return errors.Join(tarErr, gzErr)
 }
 
 // getImageDescriptor 获取镜像描述符
@@ -379,17 +351,13 @@ func (is *ImageStreamer) streamSingleImage(ctx context.Context, desc *remote.Des
 }
 
 // streamImageLayers 处理镜像层
-func (is *ImageStreamer) streamImageLayers(ctx context.Context, img v1.Image, writer io.Writer, options *StreamOptions, imageRef string) error {
-	var finalWriter io.Writer = writer
-
-	if options.Compression {
-		gzWriter := gzip.NewWriter(writer)
-		defer gzWriter.Close()
-		finalWriter = gzWriter
-	}
-
-	tarWriter := tar.NewWriter(finalWriter)
-	defer tarWriter.Close()
+func (is *ImageStreamer) streamImageLayers(ctx context.Context, img v1.Image, writer io.Writer, options *StreamOptions, imageRef string) (err error) {
+	stream := newTarGzipStream(writer, options.Compression)
+	defer func() {
+		if cerr := stream.Close(); cerr != nil && err == nil {
+			err = fmt.Errorf("关闭镜像流失败: %w", cerr)
+		}
+	}()
 
 	configFile, err := img.ConfigFile()
 	if err != nil {
@@ -403,7 +371,7 @@ func (is *ImageStreamer) streamImageLayers(ctx context.Context, img v1.Image, wr
 
 	log.Printf("镜像包含 %d 层", len(layers))
 
-	return is.streamDockerFormat(ctx, tarWriter, img, layers, configFile, imageRef, options)
+	return is.streamDockerFormat(ctx, stream.tarWriter, img, layers, configFile, imageRef, options)
 }
 
 // streamDockerFormat 生成Docker格式
@@ -694,7 +662,7 @@ var globalImageStreamer *ImageStreamer
 
 // InitImageStreamer 初始化镜像下载器
 func InitImageStreamer() {
-	globalImageStreamer = NewImageStreamer(nil)
+	globalImageStreamer = NewImageStreamer()
 }
 
 // formatPlatformText 格式化平台文本
@@ -995,20 +963,17 @@ func handleImageInfo(c *gin.Context) {
 }
 
 // StreamMultipleImages 批量下载多个镜像
-func (is *ImageStreamer) StreamMultipleImages(ctx context.Context, imageRefs []string, writer io.Writer, options *StreamOptions) error {
+func (is *ImageStreamer) StreamMultipleImages(ctx context.Context, imageRefs []string, writer io.Writer, options *StreamOptions) (err error) {
 	if options == nil {
 		options = &StreamOptions{UseCompressedLayers: true}
 	}
 
-	var finalWriter io.Writer = writer
-	if options.Compression {
-		gzWriter := gzip.NewWriter(writer)
-		defer gzWriter.Close()
-		finalWriter = gzWriter
-	}
-
-	tarWriter := tar.NewWriter(finalWriter)
-	defer tarWriter.Close()
+	stream := newTarGzipStream(writer, options.Compression)
+	defer func() {
+		if cerr := stream.Close(); cerr != nil && err == nil {
+			err = fmt.Errorf("关闭批量镜像流失败: %w", cerr)
+		}
+	}()
 
 	var allManifests []map[string]interface{}
 	var allRepositories = make(map[string]map[string]string)
@@ -1023,7 +988,7 @@ func (is *ImageStreamer) StreamMultipleImages(ctx context.Context, imageRefs []s
 		log.Printf("处理镜像 %d/%d: %s", i+1, len(imageRefs), imageRef)
 
 		timeoutCtx, cancel := context.WithTimeout(ctx, 15*time.Minute)
-		manifest, repositories, err := is.streamSingleImageForBatch(timeoutCtx, tarWriter, imageRef, options)
+		manifest, repositories, err := is.streamSingleImageForBatch(timeoutCtx, stream.tarWriter, imageRef, options)
 		cancel()
 
 		if err != nil {
@@ -1058,11 +1023,11 @@ func (is *ImageStreamer) StreamMultipleImages(ctx context.Context, imageRefs []s
 		Mode: 0644,
 	}
 
-	if err := tarWriter.WriteHeader(manifestHeader); err != nil {
+	if err := stream.tarWriter.WriteHeader(manifestHeader); err != nil {
 		return fmt.Errorf("写入manifest header失败: %w", err)
 	}
 
-	if _, err := tarWriter.Write(manifestData); err != nil {
+	if _, err := stream.tarWriter.Write(manifestData); err != nil {
 		return fmt.Errorf("写入manifest数据失败: %w", err)
 	}
 
@@ -1077,11 +1042,11 @@ func (is *ImageStreamer) StreamMultipleImages(ctx context.Context, imageRefs []s
 		Mode: 0644,
 	}
 
-	if err := tarWriter.WriteHeader(repositoriesHeader); err != nil {
+	if err := stream.tarWriter.WriteHeader(repositoriesHeader); err != nil {
 		return fmt.Errorf("写入repositories header失败: %w", err)
 	}
 
-	if _, err := tarWriter.Write(repositoriesData); err != nil {
+	if _, err := stream.tarWriter.Write(repositoriesData); err != nil {
 		return fmt.Errorf("写入repositories数据失败: %w", err)
 	}
 

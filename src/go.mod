@@ -6,7 +6,6 @@ require (
 	github.com/gin-gonic/gin v1.13.0
 	github.com/google/go-containerregistry v0.22.1
 	github.com/pelletier/go-toml/v2 v2.4.3
-	golang.org/x/net v0.65.0
 	golang.org/x/time v0.16.0
 )
 
@@ -41,6 +40,7 @@ require (
 	go.mongodb.org/mongo-driver/v2 v2.11.0 // indirect
 	golang.org/x/arch v0.34.0 // indirect
 	golang.org/x/crypto v0.62.0 // indirect
+	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.45.0 // indirect

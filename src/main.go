@@ -11,8 +11,6 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"golang.org/x/net/http2"
-	"golang.org/x/net/http2/h2c"
 	"hubproxy/config"
 	"hubproxy/handlers"
 	"hubproxy/utils"
@@ -141,21 +139,21 @@ func main() {
 
 	server := &http.Server{
 		Addr:         fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port),
+		Handler:      router,
 		ReadTimeout:  60 * time.Second,
 		WriteTimeout: 30 * time.Minute,
 		IdleTimeout:  120 * time.Second,
 	}
 
 	if cfg.Server.EnableH2C {
-		server.Handler = h2c.NewHandler(router, &http2.Server{
-			MaxConcurrentStreams:         250,
-			IdleTimeout:                  300 * time.Second,
-			MaxReadFrameSize:             4 << 20,
-			MaxUploadBufferPerConnection: 8 << 20,
-			MaxUploadBufferPerStream:     2 << 20,
-		})
-	} else {
-		server.Handler = router
+		protocols := new(http.Protocols)
+		protocols.SetHTTP1(true)
+		protocols.SetUnencryptedHTTP2(true)
+		server.Protocols = protocols
+		server.HTTP2 = &http.HTTP2Config{
+			MaxConcurrentStreams: 250,
+			MaxReadFrameSize:     4 << 20,
+		}
 	}
 
 	if err := server.ListenAndServe(); err != nil {
